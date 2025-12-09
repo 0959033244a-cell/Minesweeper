@@ -1,0 +1,210 @@
+local Players = game:GetService("Players")
+local localPlayer = Players.LocalPlayer
+local workspace = game:GetService("Workspace")
+local starterGui = game:GetService("StarterGui")
+local RunService = game:GetService("RunService")
+local CoreGui = game:GetService("CoreGui")
+
+local aiEnabled = false
+local autoWinEnabled = false
+local aiLoop = nil
+local autoWinLoop = nil
+local TILE_SIZE_APPROX = 6
+
+local espFolderAI = Instance.new("Folder")
+espFolderAI.Name = "Uro_Minesweeper_Silent"
+espFolderAI.Parent = CoreGui
+
+local currentGrid = {}
+
+local function isOpenedColor(color)
+    if color.R > 0.7 and color.G > 0.6 and color.B < color.R and color.B < color.G then return true end
+    if color.R > 0.8 and color.G > 0.8 and color.B > 0.8 then return true end
+    return false
+end
+
+local function getBlockNumber(part)
+    for _, child in pairs(part:GetDescendants()) do
+        if child:IsA("TextLabel") then
+            local num = tonumber(child.Text)
+            if num then return num end
+        end
+    end
+    return nil
+end
+
+local function highlightTile(part, color)
+    local esp = espFolderAI:FindFirstChild(part:GetDebugId())
+    if not esp then
+        esp = Instance.new("BoxHandleAdornment")
+        esp.Name = part:GetDebugId()
+        esp.Adornee = part
+        esp.Size = part.Size - Vector3.new(0.4, 0.4, 0.4)
+        esp.AlwaysOnTop = true
+        esp.ZIndex = 5
+        esp.Transparency = 0.6
+        esp.Parent = espFolderAI
+    end
+    esp.Color3 = color
+end
+
+local function solveMinesweeper(isSilent)
+    local allTiles = {}
+    for _, part in pairs(workspace:GetDescendants()) do
+        if part:IsA("BasePart") and part.Transparency < 1 then
+            if part.Size.X > 2 and part.Size.X < 10 and math.abs(part.Size.X - part.Size.Z) < 0.5 then
+                local num = getBlockNumber(part)
+                local isOpened = false
+                if num then isOpened = true end
+                if not isOpened and isOpenedColor(part.Color) then
+                    isOpened = true
+                    if not num then num = 0 end
+                end
+                table.insert(allTiles, {part=part, pos=part.Position, number=num, isOpen=isOpened, isMine=false, isSafe=false, neighbors={}})
+            end
+        end
+    end
+
+    for i, tile in ipairs(allTiles) do
+        for j, other in ipairs(allTiles) do
+            if i ~= j then
+                local dist = (tile.pos - other.pos).Magnitude
+                if dist < TILE_SIZE_APPROX + 2 and dist > 0.5 then table.insert(tile.neighbors, other) end
+            end
+        end
+    end
+
+    local change = true
+    while change do
+        change = false
+        for _, tile in ipairs(allTiles) do
+            if tile.isOpen and tile.number and tile.number > 0 then
+                local unknownNeighbors = {}
+                local knownMines = 0
+                for _, neighbor in ipairs(tile.neighbors) do
+                    if neighbor.isMine then knownMines = knownMines + 1
+                    elseif not neighbor.isOpen and not neighbor.isSafe then table.insert(unknownNeighbors, neighbor) end
+                end
+                if #unknownNeighbors > 0 and (#unknownNeighbors + knownMines) == tile.number then
+                    for _, u in ipairs(unknownNeighbors) do u.isMine = true; change = true end
+                end
+                if #unknownNeighbors > 0 and knownMines == tile.number then
+                    for _, u in ipairs(unknownNeighbors) do u.isSafe = true; change = true end
+                end
+            end
+        end
+    end
+
+    currentGrid = allTiles
+    if not isSilent then
+        for _, tile in ipairs(allTiles) do
+            if not tile.isOpen then
+                if tile.isMine then highlightTile(tile.part, Color3.fromRGB(255, 0, 0))
+                elseif tile.isSafe then highlightTile(tile.part, Color3.fromRGB(0, 255, 0))
+                else
+                    local esp = espFolderAI:FindFirstChild(tile.part:GetDebugId())
+                    if esp then esp:Destroy() end
+                end
+            else
+                local esp = espFolderAI:FindFirstChild(tile.part:GetDebugId())
+                if esp then esp:Destroy() end
+            end
+        end
+    end
+end
+
+local function startAutoWin()
+    if autoWinLoop then return end
+    autoWinLoop = task.spawn(function()
+        while autoWinEnabled do
+            if not aiEnabled then solveMinesweeper(true) end 
+            
+            local moved = false
+            for _, tile in ipairs(currentGrid) do
+                if tile.isSafe and not tile.isOpen then
+                    if localPlayer.Character and localPlayer.Character:FindFirstChild("HumanoidRootPart") and localPlayer.Character:FindFirstChild("Humanoid") then
+                        local hrp = localPlayer.Character.HumanoidRootPart
+                        local hum = localPlayer.Character.Humanoid
+                        local targetPos = tile.part.CFrame 
+                        
+                        hrp.CFrame = targetPos + Vector3.new(0, 1.5, 0)
+                        hrp.AssemblyLinearVelocity = Vector3.new(0,0,0)
+                        task.wait(0.1)
+                        
+                        local attempts = 0
+                        while attempts < 5 do 
+                            if isOpenedColor(tile.part.Color) or getBlockNumber(tile.part) then break end
+                            hum:ChangeState(Enum.HumanoidStateType.Jumping)
+                            hum.Jump = true
+                            task.wait(0.2)
+                            hrp.CFrame = targetPos + Vector3.new(0, 1, 0)
+                            hrp.AssemblyLinearVelocity = Vector3.new(0, -50, 0)
+                            attempts = attempts + 1
+                            task.wait(0.1)
+                        end
+                        
+                        moved = true
+                        task.wait(0.1)
+                        break 
+                    end
+                end
+            end
+            
+            if not moved then task.wait(0.5) end
+            task.wait()
+        end
+    end)
+end
+
+local function toggleAI(state)
+    aiEnabled = state
+    if aiEnabled then
+        aiLoop = task.spawn(function()
+            while aiEnabled do solveMinesweeper(false); task.wait(0.5) end
+        end)
+    else
+        aiEnabled = false; if aiLoop then task.cancel(aiLoop) end; espFolderAI:ClearAllChildren()
+    end
+end
+
+local function toggleAutoWin(state)
+    autoWinEnabled = state
+    if autoWinEnabled then
+        startAutoWin()
+    else
+        autoWinEnabled = false; if autoWinLoop then task.cancel(autoWinLoop); autoWinLoop = nil end
+    end
+end
+
+local ScreenGui = Instance.new("ScreenGui"); ScreenGui.Name = "UroHubSilent"; ScreenGui.ResetOnSpawn = false; ScreenGui.Parent = localPlayer:WaitForChild("PlayerGui")
+local MainFrame = Instance.new("Frame"); MainFrame.Size = UDim2.new(0, 220, 0, 125); MainFrame.Position = UDim2.new(0.5, -110, 0.3, 0); MainFrame.BackgroundColor3 = Color3.fromRGB(45, 45, 45); MainFrame.Active = true; MainFrame.Draggable = true; MainFrame.ClipsDescendants = true; MainFrame.Parent = ScreenGui
+local Header = Instance.new("Frame"); Header.Size = UDim2.new(1, 0, 0, 30); Header.BackgroundColor3 = Color3.fromRGB(35, 35, 35); Header.Parent = MainFrame
+local Title = Instance.new("TextLabel"); Title.Size = UDim2.new(1, -30, 1, 0); Title.BackgroundTransparency = 1; Title.Text = "Uro Hub: Minesweeper"; Title.TextColor3 = Color3.fromRGB(255, 255, 255); Title.Font = Enum.Font.GothamBold; Title.TextSize = 14; Title.Parent = Header
+local CloseBtn = Instance.new("TextButton"); CloseBtn.Size = UDim2.new(0, 30, 1, 0); CloseBtn.Position = UDim2.new(1, -30, 0, 0); CloseBtn.BackgroundTransparency = 1; CloseBtn.Text = "-"; CloseBtn.TextColor3 = Color3.fromRGB(255, 255, 255); CloseBtn.Font = Enum.Font.GothamBold; CloseBtn.TextSize = 18; CloseBtn.Parent = Header
+
+local Container = Instance.new("Frame"); Container.Size = UDim2.new(1, 0, 1, -30); Container.Position = UDim2.new(0, 0, 0, 30); Container.BackgroundTransparency = 1; Container.Parent = MainFrame
+local UIList = Instance.new("UIListLayout"); UIList.SortOrder = Enum.SortOrder.LayoutOrder; UIList.Padding = UDim.new(0, 5); UIList.HorizontalAlignment = Enum.HorizontalAlignment.Center; UIList.Parent = Container
+local UIPad = Instance.new("UIPadding"); UIPad.PaddingTop = UDim.new(0, 10); UIPad.Parent = Container
+
+local function createToggle(text, callback)
+    local row = Instance.new("Frame"); row.Size = UDim2.new(0.9, 0, 0, 35); row.BackgroundColor3 = Color3.fromRGB(80, 80, 80); row.Parent = Container; Instance.new("UICorner", row).CornerRadius = UDim.new(0, 6)
+    local label = Instance.new("TextLabel"); label.Size = UDim2.new(0.7, 0, 1, 0); label.Position = UDim2.new(0.05, 0, 0, 0); label.BackgroundTransparency = 1; label.Text = text; label.TextColor3 = Color3.fromRGB(255, 255, 255); label.Font = Enum.Font.GothamBold; label.TextSize = 12; label.TextXAlignment = Enum.TextXAlignment.Left; label.Parent = row
+    local toggleBtn = Instance.new("TextButton"); toggleBtn.Size = UDim2.new(0, 25, 0, 25); toggleBtn.Position = UDim2.new(1, -35, 0.5, -12.5); toggleBtn.BackgroundColor3 = Color3.fromRGB(200, 50, 50); toggleBtn.Text = ""; toggleBtn.Parent = row; Instance.new("UICorner", toggleBtn).CornerRadius = UDim.new(0, 4)
+    local isOn = false
+    toggleBtn.MouseButton1Click:Connect(function() isOn = not isOn; if isOn then toggleBtn.BackgroundColor3 = Color3.fromRGB(50, 200, 50); callback(true) else toggleBtn.BackgroundColor3 = Color3.fromRGB(200, 50, 50); callback(false) end end)
+end
+
+createToggle("AI Solver", function(s) toggleAI(s) end)
+createToggle("Auto Win", function(s) toggleAutoWin(s) end)
+
+local isMin = false
+CloseBtn.MouseButton1Click:Connect(function()
+    isMin = not isMin
+    if isMin then
+        CloseBtn.Text = "+"
+        MainFrame:TweenSize(UDim2.new(0, 220, 0, 30), Enum.EasingDirection.Out, Enum.EasingStyle.Quad, 0.3, true)
+    else
+        CloseBtn.Text = "-"
+        MainFrame:TweenSize(UDim2.new(0, 220, 0, 125), Enum.EasingDirection.Out, Enum.EasingStyle.Quad, 0.3, true)
+    end
+end)
